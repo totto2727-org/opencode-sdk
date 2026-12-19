@@ -1,0 +1,209 @@
+// Formal specification of the native managed OpenCode server lifecycle.
+// Mirrors src/server/server.mbt (`create_opencode_server`, `wait_for_server`, `Server::close`, `ServerError`).
+// CLI process lifecycle is delegated to `totto2727/agent-core-sdk` (`specs/cli-session-lifecycle.fsl`).
+
+@requirement("REQ-OCS-000", "Managed OpenCode server startup, readiness polling, failure cleanup, and idempotent close")
+spec OpenCodeServerLifecycle {
+  enum Phase {
+    Idle, LogDirCreated, ProcessSpawned, Running, Closed, StartError
+  }
+
+  enum ProcessState {
+    ProcNone, ProcAlive, ProcStopped
+  }
+
+  enum LogDirState {
+    LogNone, LogPresent, LogRemoved
+  }
+
+  enum ErrorKind {
+    NoError, ErrStartFailed, ErrStartTimeout, ErrMalformedOutput, ErrServerExited
+  }
+
+  state {
+    phase: Phase,
+    proc: ProcessState,
+    log_dir: LogDirState,
+    has_url: Bool,
+    closed_flag: Bool,
+    error_kind: ErrorKind
+  }
+
+  init {
+    phase = Idle
+    proc = ProcNone
+    log_dir = LogNone
+    has_url = false
+    closed_flag = false
+    error_kind = NoError
+  }
+
+  @requirement("REQ-OCS-001", "Creating temporary log directory and stdout/stderr redirects prepares server spawn")
+  action create_log_dir() {
+    requires phase == Idle
+    phase = LogDirCreated
+    log_dir = LogPresent
+    error_kind = NoError
+    ensures phase == LogDirCreated
+    ensures log_dir == LogPresent
+  }
+
+  @requirement("REQ-OCS-002", "Log directory or redirect failure cleans up any created directory and raises StartFailed")
+  action fail_log_setup() {
+    requires phase == Idle or phase == LogDirCreated
+    phase = StartError
+    proc = ProcNone
+    log_dir = LogRemoved
+    has_url = false
+    error_kind = ErrStartFailed
+    ensures phase == StartError
+    ensures log_dir == LogRemoved
+  }
+
+  @requirement("REQ-OCS-003", "Spawning opencode serve attaches process to task group with OPENCODE_CONFIG_CONTENT")
+  action spawn_server() {
+    requires phase == LogDirCreated
+    phase = ProcessSpawned
+    proc = ProcAlive
+    ensures phase == ProcessSpawned
+    ensures proc == ProcAlive
+  }
+
+  @requirement("REQ-OCS-004", "Process spawn failure removes temporary log directory and raises StartFailed")
+  action fail_spawn() {
+    requires phase == LogDirCreated
+    phase = StartError
+    proc = ProcNone
+    log_dir = LogRemoved
+    has_url = false
+    error_kind = ErrStartFailed
+    ensures phase == StartError
+    ensures log_dir == LogRemoved
+  }
+
+  @requirement("REQ-OCS-005", "Announcing a valid HTTP/HTTPS listening URL transitions server to Running")
+  action announce_ready_url() {
+    requires phase == ProcessSpawned
+    phase = Running
+    has_url = true
+    closed_flag = false
+    error_kind = NoError
+    ensures phase == Running
+    ensures has_url
+  }
+
+  @requirement("REQ-OCS-006", "Malformed readiness line triggers errdefer cleanup and raises MalformedOutput")
+  action fail_malformed_output() {
+    requires phase == ProcessSpawned
+    phase = StartError
+    proc = ProcStopped
+    log_dir = LogRemoved
+    has_url = false
+    error_kind = ErrMalformedOutput
+    ensures phase == StartError
+    ensures proc == ProcStopped
+    ensures log_dir == LogRemoved
+  }
+
+  @requirement("REQ-OCS-007", "Early process exit before readiness triggers errdefer cleanup and raises ServerExited")
+  action fail_early_exit() {
+    requires phase == ProcessSpawned
+    phase = StartError
+    proc = ProcStopped
+    log_dir = LogRemoved
+    has_url = false
+    error_kind = ErrServerExited
+    ensures phase == StartError
+    ensures proc == ProcStopped
+    ensures log_dir == LogRemoved
+  }
+
+  @requirement("REQ-OCS-008", "Exceeding startup timeout triggers errdefer cleanup and raises StartTimeout")
+  action fail_startup_timeout() {
+    requires phase == ProcessSpawned
+    phase = StartError
+    proc = ProcStopped
+    log_dir = LogRemoved
+    has_url = false
+    error_kind = ErrStartTimeout
+    ensures phase == StartError
+    ensures proc == ProcStopped
+    ensures log_dir == LogRemoved
+  }
+
+  @requirement("REQ-OCS-009", "Closing a running server stops the process, removes logs, and marks closed")
+  action close_server() {
+    requires phase == Running
+    requires not closed_flag
+    phase = Closed
+    proc = ProcStopped
+    log_dir = LogRemoved
+    closed_flag = true
+    ensures phase == Closed
+    ensures proc == ProcStopped
+    ensures log_dir == LogRemoved
+    ensures closed_flag
+  }
+
+  @requirement("REQ-OCS-010", "Calling close again on an already closed server is a no-op")
+  action close_idempotent() {
+    requires phase == Closed
+    requires closed_flag
+    phase = Closed
+    ensures phase == Closed
+    ensures closed_flag
+  }
+
+  @requirement("REQ-OCS-011", "Reset lifecycle state for a fresh server creation")
+  action reset() {
+    requires phase == Closed or phase == StartError
+    phase = Idle
+    proc = ProcNone
+    log_dir = LogNone
+    has_url = false
+    closed_flag = false
+    error_kind = NoError
+    ensures phase == Idle
+  }
+
+  @requirement("REQ-OCS-INV-001", "A Running server always has an announced URL, live process, present log dir, and no error")
+  invariant RunningStateConsistent {
+    phase == Running =>(has_url and proc == ProcAlive and log_dir == LogPresent and not closed_flag and error_kind == NoError)
+  }
+
+  @requirement("REQ-OCS-INV-002", "A Closed server has stopped its process and removed its temporary log directory")
+  invariant ClosedResourcesReleased {
+    phase == Closed =>(proc == ProcStopped and log_dir == LogRemoved and closed_flag and error_kind == NoError)
+  }
+
+  @requirement("REQ-OCS-INV-003", "Any startup failure leaves neither a running process nor a temporary log directory behind")
+  invariant StartErrorNeverLeaksResources {
+    phase == StartError =>(proc != ProcAlive and log_dir != LogPresent and not has_url and error_kind != NoError)
+  }
+
+  @requirement("REQ-OCS-INV-004", "LogDirCreated has a present log directory and ProcessSpawned also has a live process")
+  invariant ProcessSpawnedConsistent {
+    (phase == LogDirCreated => log_dir == LogPresent) and
+    (phase == ProcessSpawned =>(proc == ProcAlive and log_dir == LogPresent))
+  }
+
+  @requirement("REQ-OCS-009", "Normal startup followed by close is reachable")
+  reachable ReachRunningAndClosed {
+    phase == Closed and closed_flag
+  }
+
+  @requirement("REQ-OCS-006", "MalformedOutput startup failure is reachable")
+  reachable ReachMalformedOutput {
+    phase == StartError and error_kind == ErrMalformedOutput
+  }
+
+  @requirement("REQ-OCS-007", "ServerExited startup failure is reachable")
+  reachable ReachServerExited {
+    phase == StartError and error_kind == ErrServerExited
+  }
+
+  @requirement("REQ-OCS-008", "StartTimeout startup failure is reachable")
+  reachable ReachStartTimeout {
+    phase == StartError and error_kind == ErrStartTimeout
+  }
+}
