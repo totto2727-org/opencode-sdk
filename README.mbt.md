@@ -81,10 +81,8 @@ import {
 
 ## Development
 
-For repository structure, ownership, targets, and executable development commands, see [AGENTS.md](./AGENTS.md).
+See [AGENTS.md](./AGENTS.md) for package boundaries, formal specifications (`specs/server-lifecycle.fsl`), and development commands.
 
 ## License
 
 [MIT](./LICENSE)
-
-_This README was generated from the [share-artifact skill](https://raw.githubusercontent.com/totto2727-org/agent/refs/heads/main/plugins/totto2727-coding/skills/share-artifact/SKILL.md) and [README template](https://raw.githubusercontent.com/totto2727-org/agent/refs/heads/main/plugins/totto2727-coding/skills/share-artifact/readme/template.md)._
